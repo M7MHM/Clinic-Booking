@@ -1,60 +1,92 @@
-version: '3.8'
-
 services:
-  api:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: clinic-api
-    ports:
-      - "8080:8080"
-    environment:
-      - ASPNETCORE_ENVIRONMENT=Development
-      - ConnectionStrings__DefaultConnection=Host=postgres;Port=5432;Database=ClinicDb;Username=postgres;Password=clinicpassword
-      - Redis__ConnectionString=redis:6379
-      - RabbitMQ__HostName=rabbitmq
-      - RabbitMQ__UserName=guest
-      - RabbitMQ__Password=guest
-    depends_on:
-      postgres:
-        condition: service_started
-      redis:
-        condition: service_started
-      rabbitmq:
-        condition: service_healthy
-
-  postgres:
+  clinic-postgres:
     image: postgres:16
     container_name: clinic-postgres
     environment:
-      POSTGRES_DB: ClinicDb
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: clinicpassword
+      - POSTGRES_PASSWORD=${DB_PASSWORD}
     ports:
-      - "5433:5432"
+      - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    networks:
+      - clinic-network
 
-  redis:
-    image: redis:7-alpine
+  clinic-redis:
+    image: redis:alpine
     container_name: clinic-redis
     ports:
       - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - clinic-network
 
-  rabbitmq:
+  clinic_rabbitmq:
     image: rabbitmq:3-management
     container_name: clinic_rabbitmq
     ports:
       - "5672:5672"
       - "15672:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    networks:
+      - clinic-network
+
+  clinic-api:
+    image: clinic-booking-api
+    build:
+      context: .
+      dockerfile: Clinic.Api/Dockerfile
     environment:
-      RABBITMQ_DEFAULT_USER: guest
-      RABBITMQ_DEFAULT_PASS: guest
-    healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
+      - ConnectionStrings__DefaultConnection=Host=clinic-postgres;Port=5432;Database=ClinicDb;Username=postgres;Password=${DB_PASSWORD}
+      - Redis__Configuration=clinic-redis:6379
+      - RabbitMQ__HostName=clinic_rabbitmq
+    ports:
+      - "5001:8080"
+    depends_on:
+      - clinic-postgres
+      - clinic-redis
+      - clinic_rabbitmq
+    networks:
+      - clinic-network
+
+  notification-api:
+    image: clinic-notification-api
+    build:
+      context: .
+      dockerfile: Clinic.Notification.Api/Dockerfile
+    environment:
+      - ConnectionStrings__NotificationDbConnection=Host=clinic-postgres;Port=5432;Database=ClinicNotificationDb;Username=postgres;Password=${DB_PASSWORD}
+      - RabbitMQ__HostName=clinic_rabbitmq
+    ports:
+      - "5002:8080"
+    depends_on:
+      - clinic-postgres
+      - clinic_rabbitmq
+    networks:
+      - clinic-network
+
+  clinic-gateway:
+    image: clinic-gateway
+    build:
+      context: .
+      dockerfile: Clinic.Gateway/Dockerfile
+    environment:
+      - ReverseProxy__Clusters__clinic-cluster__Destinations__destination1__Address=http://clinic-api:8080/
+      - ReverseProxy__Clusters__notification-cluster__Destinations__destination1__Address=http://notification-api:8080/
+    ports:
+      - "5000:8080"
+    depends_on:
+      - clinic-api
+      - notification-api
+    networks:
+      - clinic-network
+
+networks:
+  clinic-network:
+    driver: bridge
 
 volumes:
   postgres_data:
+  redis_data:
+  rabbitmq_data:
